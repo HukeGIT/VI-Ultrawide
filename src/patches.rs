@@ -30,6 +30,10 @@ const BASE_ASPECT_GETTER: usize = 0x73C0D0;
 const CAMERA_ASPECT_CALLS: [usize; 5] = [0x417AB11, 0x4193A69, 0x418AAC9, 0x41798AA, 0x4163225];
 const STUB: usize = 0x5F409EE;
 const FOV_ASPECT_DISP: usize = 0x4163244;
+/// call g(aspect) in the camera FOV scaling (0x416323b): g snaps the aspect to its nearest preset entry, and
+/// 32:9 (3.5556) snaps to 16:9 (frac(3.5556 * 0.5625) = 0), doubling the FOV; with the call gone xmm0 stays the
+/// real aspect and the target's own formula becomes aspect / aspect = 1 (FOV unchanged, Hor+), like fov_scale 0.5.
+const FOV_ASPECT_CALL: usize = 0x416323B;
 
 fn f32b(v: f64) -> [u8; 4] {
     (v as f32).to_le_bytes()
@@ -374,6 +378,7 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
         p.push((c + 1, rel(BASE_ASPECT_GETTER, c + 5).to_vec(), rel(STUB, c + 5).to_vec()));
     }
     p.push((FOV_ASPECT_DISP, rel(0x615A1C0, FOV_ASPECT_DISP + 4).to_vec(), rel(entry, FOV_ASPECT_DISP + 4).to_vec()));
+    p.push((FOV_ASPECT_CALL, hex("e81091c7ff"), hex("9090909090")));
     Some(p)
 }
 
@@ -1394,6 +1399,14 @@ mod pool_tests {
         let read = |at: usize, n: usize| Some(if at == 0x247ad45 { cur.clone() } else { vec![0; n] });
         let p = super::resolution((2560, 1080), (5120, 2160), None, &read)?;
         p.into_iter().find(|x| x.0 == 0x247ad45).map(|x| x.2)
+    }
+
+    #[test]
+    fn the_fov_ignores_the_preset_snap() {
+        let read = |_at: usize, n: usize| Some(vec![0u8; n]);
+        let p = super::resolution((5120, 1440), (3840, 2160), None, &read).unwrap();
+        let a = p.iter().find(|x| x.0 == super::FOV_ASPECT_CALL).unwrap();
+        assert_eq!((a.1.clone(), a.2.clone()), (super::hex("e81091c7ff"), super::hex("9090909090")));
     }
 
     #[test]
