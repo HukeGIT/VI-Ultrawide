@@ -256,24 +256,7 @@ fn pool_px(o: &Options) -> Option<u64> {
 fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, read: Read) -> Option<Vec<Patch>> {
     let (w, h) = (rx as f64, ry as f64);
     let mut p: Vec<Patch> = Vec::new();
-    for i in 0..5usize {
-        let at = PRESET_TABLE + 16 * i;
-        let cur = read(at, 16)?;
-        let d = |k: usize| u32::from_le_bytes(cur[k..k + 4].try_into().unwrap());
-        if i == 4 || d(0) as u64 * d(4) as u64 >= rx as u64 * ry as u64 {
-            let mut new = cur.clone();
-            new[..4].copy_from_slice(&rx.to_le_bytes());
-            new[4..8].copy_from_slice(&ry.to_le_bytes());
-            p.push((at, cur, new));
-        }
-    }
-    if read(ASSERT, 2) != Some(hex("eb01")) {
-        p.push((ASSERT, hex("7601"), hex("eb01")));
-    }
-    let cur = read(0x224352b, 61)?;
-    if let Some(patch) = resolve_output(rx, ry, cur) {
-        p.push(patch);
-    }
+    if read(ASSERT, 2) != Some(hex("eb01")) { p.push((ASSERT, hex("7601"), hex("eb01"))); }
     // The back buffers' pool (+0x247ad45: 82 MB Series S, else 64 MB) fits two 4K buffers; bigger outputs got
     // E_INVALIDARG and an int3 in its allocator (+0x56a2afd, seen at 7680x4320). Two buffers of 4 bytes a pixel + 2 MB.
     let pool = ((rx as u64 * ry as u64 * 8 + 0x200000 + 0xffff) & !0xffff) as u32;
@@ -322,7 +305,7 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // Series S (eax) also keeps its UI plane's two buffers there (UI size; 5120x2160 at 2560x1080 failed in 82 MB).
     // Targets are padded (a 3440x1440 one takes 3456x1536): 8 bytes/px ran out at 3440x1440, so 12.
     let mut pool_s = (((rx as u64 * ry as u64 + uw as u64 * uh as u64) * 12 + 0x200000 + 0xffff) & !0xffff).max(0x5200000) as u32;
-    let mut pool_x = if pool > 0x4000000 { pool.max(0x5200000) } else { 0x4000000 };
+    let mut pool_x = pool.max(pool_s);
     // A fork may have sized these already (Dar***'s Series X 1440 output: 94 MB): take its `mov eax/ecx` as the
     // expected bytes and never shrink either pool. A grown Series X pool also holds the UI plane's two buffers, as
     // Series S's does (2560x1080 with its 5120x2160 UI: int3 at +0x56a2afd in 94 MB), so size it by the same rule.
@@ -341,6 +324,10 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     let new_pool = [&[0xb8], &pool_s.to_le_bytes()[..], &[0xb9], &pool_x.to_le_bytes()[..]].concat();
     if new_pool != expected_pool {
         p.push((0x247ad45, expected_pool, new_pool));
+    }
+    // LMB 0.8.1 SETTINGS_CAVE forces [rsi+0x638] = 1 (SERIES_S_UI); flip to 0 for true Series X mode.
+    if read(0x055f_f28d, 7) == Some(hex("c6863806000001")) {
+        p.push((0x055f_f293, hex("01"), hex("00")));
     }
     let cave = ui_cave(w, h);
     p.push((CAVE, vec![0xcc; cave.len()], cave));
@@ -1084,6 +1071,7 @@ pub fn memory_patcher(o: Options) {
                     }
                 };
                 if !ok { addr = m.base + m.size.max(0x1000); continue }
+                if read(PRESET_TABLE + 64, 8) == Some(vec![0x00, 0x0f, 0x00, 0x00, 0x70, 0x08, 0x00, 0x00]) { addr = m.base + m.size.max(0x1000); continue }
                 if !hud_tried && hud_k(&o).is_some() && read(SETVP, 6) == Some(hex("56574883ec68")) {
                     hud_tried = true;
                     hud_mem = alloc_near(base, &read, HUD_MEM).map(|m| (base, m));
