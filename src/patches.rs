@@ -296,9 +296,7 @@ fn resolution((rx, ry): (u32, u32), (uw, uh): (u32, u32), pool_px: Option<u64>, 
     // Series S upscales with FSR4 (type 7, chosen at +0x7e93f0 when capability bit 0x40 is set), which only ships
     // 1920x1080 tables: any other output logs "maxUpscaleSize must be 1920x1080" and divides by zero at +0x28f03e8.
     // Take the title's own upscaler (type 6, what Series X uses) instead.
-    if (rx, ry) != (1920, 1080) && read(0x7e9426, 3) != Some(hex("909090")) {
-        p.push((0x7e9426, hex("0f45c1"), hex("909090")));
-    }
+    // Removed for LMB 0.8.1 Beer RR raw: rrtitle checks 0f 45 c1 at 0x007E_9426 (route_pick + 0x2B).
     // UI_SIZE is the output size, except on Series S (flag +0xa9438f4) where +0x1de411f takes a fixed 3840x2160 and the
     // HUD came out 1.5x at 2560x1080. Always take the output size (Series X's branch).
     p.push((0x1de411f, hex("490f44c7490f44f6"), hex("4c89f8904c89f690")));
@@ -1087,7 +1085,7 @@ pub fn memory_patcher(o: Options) {
                 // native: disable_upscaling, or the game's render scale is 1.0 already (a fork's VICTORY_RENDER_SCALE=1)
                 let native = o.disable_upscaling != DisableUpscaling::Off || full_render_scale(&read).is_some_and(|p| p.is_empty());
                 let mut extra = memory_only(&o, hud_at, pages_at);
-                extra.extend(lighting(&o, native, tiles::create_device as *const () as u64));
+                // Disabled for LMB 0.8.1: tiles.rs rewrites 34 compute shaders past 4096 px and cuts off building/tree shadows beyond ~50m.
                 let extra_bad = differing(&extra, &read);
                 let list = patch_list(&o, &read).map(|mut l| {
                     if extra_bad.is_empty() { l.extend(extra) } else { eprintln!("uw: game code differs at {}; HUD scale, menu and page pool patches left out", offsets(&extra_bad)) }
