@@ -809,6 +809,118 @@ fn fov(scale: f64, read: Read) -> Option<Vec<Patch>> {
     Some(vec![(CAVE2, vec![0xcc; cave.len()], cave), (FOV_HOOK, orig, j)])
 }
 
+const PUBLISH_FOV_CALL: usize = 0x00C6CB20; // call 0x00F51CB0
+const PUBLISH_FOV_TARGET: usize = 0x00F51CB0;
+const PUBLISH_FOV_CAVE: usize = 0x5F40E80;
+const CAM_GAMEPLAY_PTR: usize = 0x099FECE8;
+const CAM_DIRECTOR_PTR: usize = 0x098C14E8;
+const CAM_VIEW_STATE_FN: usize = 0x05073C20;
+const FOV_CLAMP_MIN: usize = 0x05FC6ED8; // 1.0f
+const FOV_CLAMP_MAX: usize = 0x0616C900; // 130.0f
+
+fn gameplay_fov_cave(tp_scale: f64, fp_scale: f64) -> Vec<u8> {
+    let c = PUBLISH_FOV_CAVE;
+    let mut b = Vec::new();
+    // rsp%16==8 on entry; sub 0x58 aligns to 16 with 0x20 shadow space at [rsp+0x00..0x20]
+    b.extend(hex("4883ec58"));       // sub rsp, 0x58
+    b.extend(hex("48894c2420"));     // mov [rsp+0x20], rcx
+    b.extend(hex("4889542428"));     // mov [rsp+0x28], rdx
+    b.extend(hex("4c89442430"));     // mov [rsp+0x30], r8
+    b.extend(hex("4c894c2438"));     // mov [rsp+0x38], r9
+    b.extend(hex("4889442440"));     // mov [rsp+0x40], rax
+    b.extend(hex("c5fa11442448"));   // vmovss [rsp+0x48], xmm0
+
+    // Gate: GAMEPLAY != 0 && GAMEPLAY == DIRECTOR && [dir+0x258]==1 && [dir+0x25e]==0
+    b.extend(hex("488b05"));         // mov rax, [CAM_GAMEPLAY_PTR]
+    b.extend(rel(CAM_GAMEPLAY_PTR, c + b.len() + 4));
+    b.extend(hex("4885c0"));         // test rax, rax
+    let jz_dir = b.len(); b.extend(hex("7400"));
+    b.extend(hex("483b05"));         // cmp rax, [CAM_DIRECTOR_PTR]
+    b.extend(rel(CAM_DIRECTOR_PTR, c + b.len() + 4));
+    let jne_dir = b.len(); b.extend(hex("7500"));
+    b.extend(hex("83b85802000001")); // cmp dword [rax+0x258], 1
+    let jne_f1 = b.len(); b.extend(hex("7500"));
+    b.extend(hex("80b85e02000000")); // cmp byte [rax+0x25e], 0
+    let jne_f2 = b.len(); b.extend(hex("7500"));
+
+    // Call VIEW_STATE getter (0x05073C20); check [rax+0x98] (0 = 3rd person, 2 = 1st person)
+    b.push(0xe8);
+    b.extend(rel(CAM_VIEW_STATE_FN, c + b.len() + 4));
+    b.extend(hex("4885c0"));         // test rax, rax
+    let jz_vs = b.len(); b.extend(hex("7400"));
+    b.extend(hex("8b8098000000"));   // mov eax, [rax+0x98]
+    b.extend(hex("83f800"));         // cmp eax, 0
+    let je_tp = b.len(); b.extend(hex("7400"));
+    b.extend(hex("83f802"));         // cmp eax, 2
+    let je_fp = b.len(); b.extend(hex("7400"));
+    let jmp_skip = b.len(); b.extend(hex("eb00"));
+
+    let tp_pos = b.len();
+    b.extend(hex("c5fa1005"));       // vmovss xmm0, [tp_scale]
+    let tp_disp_at = b.len(); b.extend([0; 4]);
+    let jmp_apply = b.len(); b.extend(hex("eb00"));
+
+    let fp_pos = b.len();
+    b.extend(hex("c5fa1005"));       // vmovss xmm0, [fp_scale]
+    let fp_disp_at = b.len(); b.extend([0; 4]);
+
+    let apply_pos = b.len();
+    b.extend(hex("488b4c2420"));     // mov rcx, [rsp+0x20]
+    b.extend(hex("c5fa594150"));     // vmulss xmm0, xmm0, [rcx+0x50]
+    b.extend(hex("c5fa5d05"));       // vminss xmm0, xmm0, [130.0f]
+    b.extend(rel(FOV_CLAMP_MAX, c + b.len() + 4));
+    b.extend(hex("c5fa5f05"));       // vmaxss xmm0, xmm0, [1.0f]
+    b.extend(rel(FOV_CLAMP_MIN, c + b.len() + 4));
+    b.extend(hex("c5fa114150"));     // vmovss [rcx+0x50], xmm0
+
+    let skip = b.len();
+    for j in [jz_dir, jne_dir, jne_f1, jne_f2, jz_vs, jmp_skip] {
+        b[j + 1] = (skip - (j + 2)) as u8;
+    }
+    b[je_tp + 1] = (tp_pos - (je_tp + 2)) as u8;
+    b[je_fp + 1] = (fp_pos - (je_fp + 2)) as u8;
+    b[jmp_apply + 1] = (apply_pos - (jmp_apply + 2)) as u8;
+
+    // Restore regs and tail-call original publisher 0x00F51CB0
+    b.extend(hex("c5fa10442448"));   // vmovss xmm0, [rsp+0x48]
+    b.extend(hex("488b442440"));     // mov rax, [rsp+0x40]
+    b.extend(hex("4c8b4c2438"));     // mov r9,  [rsp+0x38]
+    b.extend(hex("4c8b442430"));     // mov r8,  [rsp+0x30]
+    b.extend(hex("488b542428"));     // mov rdx, [rsp+0x28]
+    b.extend(hex("488b4c2420"));     // mov rcx, [rsp+0x20]
+    b.extend(hex("4883c458"));       // add rsp, 0x58
+    b.push(0xe9);
+    b.extend(rel(PUBLISH_FOV_TARGET, c + b.len() + 4));
+
+    let tp_data = b.len();
+    b[tp_disp_at..tp_disp_at + 4].copy_from_slice(&rel(c + tp_data, c + tp_disp_at + 4));
+    b.extend(f32b(tp_scale));
+    let fp_data = b.len();
+    b[fp_disp_at..fp_disp_at + 4].copy_from_slice(&rel(c + fp_data, c + fp_disp_at + 4));
+    b.extend(f32b(fp_scale));
+    assert!(c + b.len() <= DEVICE_SLOT, "gameplay_fov_cave ran into DEVICE_SLOT");
+    b
+}
+
+fn gameplay_fov(tp_scale: f64, fp_scale: f64, read: Read) -> Option<Vec<Patch>> {
+    let guard = hex("488d8c24d0010000");
+    let orig_call = hex("e88b512e00");
+    let vs_guard = hex("4883ec28e8a7000000");
+    if read(PUBLISH_FOV_CALL - 8, 8)? != guard
+        || read(PUBLISH_FOV_CALL, 5)? != orig_call
+        || read(CAM_VIEW_STATE_FN, 9)? != vs_guard
+    {
+        return None;
+    }
+    let mut new_call = vec![0xe8];
+    new_call.extend(rel(PUBLISH_FOV_CAVE, PUBLISH_FOV_CALL + 5));
+    let cave = gameplay_fov_cave(tp_scale, fp_scale);
+    Some(vec![
+        (PUBLISH_FOV_CAVE, vec![0; cave.len()], cave),
+        (PUBLISH_FOV_CALL, orig_call, new_call),
+    ])
+}
+
 /// The title's own upscaler renders at 2/3 of the output size (+0x28f1e70 `mov dword [rcx+90h], 2/3`); 1.0 renders
 /// natively. Already 1.0 (a fork's VICTORY_RENDER_SCALE=1): nothing to do. Other bytes: not this game, None.
 fn full_render_scale(read: Read) -> Option<Vec<Patch>> {
@@ -885,6 +997,9 @@ pub fn patch_list(o: &Options, read: Read) -> Result<Vec<Patch>, Vec<usize>> {
     }
     if let Some(scale) = o.fov {
         p.extend(fov(scale, read).ok_or_else(Vec::new)?);
+    }
+    if o.tp_fov.is_some() || o.fp_fov.is_some() {
+        p.extend(gameplay_fov(o.tp_fov.unwrap_or(1.0), o.fp_fov.unwrap_or(1.0), read).ok_or_else(Vec::new)?);
     }
     if o.disable_upscaling != DisableUpscaling::Off {
         let scale_patches = full_render_scale(read).ok_or_else(|| vec![0x28f1e78])?;
@@ -994,6 +1109,8 @@ fn version_ok(o: &Options, id: (u32, u32)) -> bool {
 pub fn wanted(o: &Options) -> bool {
     o.res.is_some()
         || o.fov.is_some()
+        || o.tp_fov.is_some()
+        || o.fp_fov.is_some()
         || o.disable_upscaling != DisableUpscaling::Off
         || o.safezone_min_x.is_some()
         || o.safezone_min_y.is_some()
