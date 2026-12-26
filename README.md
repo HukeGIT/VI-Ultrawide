@@ -1,6 +1,10 @@
 > **Moved to [ViceWide](https://github.com/HukeGIT/ViceWide)**
 > Development has moved to a new standalone mod with an in-game `F12` D3D12 menu, live FOV & vehicle camera height sliders, safe zone overrides, and launch resolution detection. Grab the latest release at **[HukeGIT/ViceWide/releases](https://github.com/HukeGIT/ViceWide/releases)**.
 
+
+
+
+
 A drop-in `dxgi.dll` that brings ultrawide and any-resolution support to GTA VI (v1.0.2.1), with a properly scaled HUD. It works with the GTA VI PC ports: VIctory, CNF / LARP, PengVIn and Mandy / Leonida, and their forks. It changes nothing in the ports themselves.
 
 <p align="center">
